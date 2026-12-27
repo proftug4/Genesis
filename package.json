@@ -1,0 +1,9 @@
+{
+  "name": "genesis",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/model.test.js",
+    "start": "python3 -m http.server 3000 --directory public"
+  }
+}
