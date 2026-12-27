@@ -27,8 +27,28 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public
-  deploy:
+  availability:
     needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      pages: read
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - name: Check GitHub Pages configuration
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=$(curl -sS -o pages.json -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/pages")
+          case "$status" in
+            200) echo "enabled=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "::warning::Select GitHub Actions in Settings > Pages and run Genesis Pages again." ;;
+            *) echo "Could not check Pages (HTTP $status)" && exit 1 ;;
+          esac
+  deploy:
+    needs: availability
+    if: needs.availability.outputs.enabled == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -39,8 +59,6 @@ jobs:
       url: ${{ steps.publish.outputs.page_url }}
     steps:
       - uses: actions/configure-pages@v5
-        with:
-          enablement: true
       - uses: actions/deploy-pages@v4
         id: publish
   verify:

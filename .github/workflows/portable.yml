@@ -1,0 +1,43 @@
+name: Genesis Portable
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          npm test
+          npm install --no-save --package-lock=false esbuild@0.25.12
+          node scripts/portable.cjs
+          python3 -m pip install playwright==1.56.0
+          python3 tests/browser.py --portable
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable
+          path: Genesis.html
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable
+      - name: Publish the tested HTML
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Genesis.html --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Genesis $GITHUB_REF_NAME" \
+            --notes "Descarrega Genesis.html e abre o ficheiro num navegador moderno. Inclui todos os recursos para uso offline. Usa Exportar para conservar uma cópia dos mundos."

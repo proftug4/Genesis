@@ -5,6 +5,9 @@ from playwright.sync_api import sync_playwright, expect
 import sys, json, shutil
 
 base = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:3000/").rstrip("/") + "/"
+portable = "--portable" in sys.argv
+if portable:
+    base = Path("Genesis.html").resolve().as_uri()
 origin = urlsplit(base).netloc
 errors = []
 external = []
@@ -17,6 +20,7 @@ with sync_playwright() as pw:
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
     context.on("request", lambda r: external.append(r.url) if urlsplit(r.url).netloc not in (origin, "") else None)
+    if portable: context.set_offline(True)
     page.goto(base)
     page.wait_for_selector(".flag")
     def click(key):
@@ -32,12 +36,13 @@ with sync_playwright() as pw:
     pause()
     initial = label()
     assert page.locator(".flag").count() == 6
-    page.evaluate('navigator.serviceWorker.ready.then(()=>true)')
-    page.evaluate('navigator.serviceWorker.controller ? true : new Promise(r=>navigator.serviceWorker.oncontrollerchange=()=>r(true))')
-    for file in (Path(__file__).resolve().parents[1]/"public").iterdir():
-        r=context.request.get(base+file.name)
-        assert r.ok and r.body()==file.read_bytes(), (file.name,r.status)
-    print("All public files identical at",base)
+    if not portable:
+        page.evaluate('navigator.serviceWorker.ready.then(()=>true)')
+        page.evaluate('navigator.serviceWorker.controller ? true : new Promise(r=>navigator.serviceWorker.oncontrollerchange=()=>r(true))')
+        for file in (Path(__file__).resolve().parents[1]/"public").iterdir():
+            r=context.request.get(base+file.name)
+            assert r.ok and r.body()==file.read_bytes(), (file.name,r.status)
+        print("All public files identical at",base)
     for width,height in [(1440,900),(1280,720),(1024,768),(768,1024),(390,844),(320,568),(844,390)]:
         page.set_viewport_size({"width":width,"height":height})
         page.wait_for_timeout(120)
@@ -128,6 +133,7 @@ with sync_playwright() as pw:
     mobile=browser.new_context(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
     phone=mobile.new_page()
     phone.on("pageerror",lambda exc:errors.append(str(exc)))
+    if portable: mobile.set_offline(True)
     phone.goto(base)
     phone.wait_for_selector(".flag")
     phone.tap('[data-id=toggle]')

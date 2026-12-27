@@ -2,7 +2,7 @@
 
 **Create a world. Let history happen.**
 
-Simulador de civilizações em português europeu e inglês. A aplicação é estática e funciona integralmente no navegador. O endereço previsto para GitHub Pages é [proftug4.github.io/Genesis](https://proftug4.github.io/Genesis/).
+Simulador de civilizações em português europeu e inglês. A aplicação é estática e funciona integralmente no navegador. [Abrir a versão pública validada](https://rawcdn.githack.com/proftug4/Genesis/42f85f7bde7bd894a09dd3cba7fb8da5377a2f9f/public/) e selecionar **Open the page** no aviso inicial do RawGitHack. O alojamento alternativo usa um domínio partilhado. Usa nomes fictícios e exporta os mundos antes de mudar de endereço. O endereço previsto para GitHub Pages é [proftug4.github.io/Genesis](https://proftug4.github.io/Genesis/).
 
 ## Primeira visita
 
@@ -49,10 +49,14 @@ Os testes verificam sementes, invariantes, gravação e evolução após restaur
 
 ## Publicação
 
-Em **Settings → Pages → Build and deployment → Source**, seleciona **GitHub Actions**. O workflow **Genesis Pages** corre em cada envio para `main` ou manualmente em **Actions → Genesis Pages → Run workflow**. Só publica `public/` depois dos testes e volta a executar os testes do navegador contra o endereço público. A ativação inicial de Pages pode exigir acesso de administração. Para verificar novamente o site publicado:
+Em **Settings → Pages → Build and deployment → Source**, seleciona **GitHub Actions**. O workflow **Genesis Pages** corre em cada envio para `main` ou manualmente em **Actions → Genesis Pages → Run workflow**. Só publica `public/` depois dos testes e volta a executar os testes do navegador contra o endereço público. Se o Pages ainda não estiver ativo, a tarefa de publicação fica suspensa até que um administrador selecione a origem e volte a executar o workflow. Para verificar novamente o site publicado:
 
 ```sh
 python3 tests/browser.py https://proftug4.github.io/Genesis/
 ```
 
 Ao alterar ficheiros públicos, atualiza a versão da cache e a lista de recursos em `public/sw.js`.
+
+## Edição portátil
+
+O workflow **Genesis Portable** cria uma edição autónoma para cada etiqueta de versão. O código fonte mantém-se nos módulos de `public/`. Para gerar localmente o ficheiro `Genesis.html` na raiz do projeto, executa `npm install --no-save --package-lock=false esbuild@0.25.12`, `node scripts/portable.cjs` e `python3 tests/browser.py --portable`. O teste abre o ficheiro local com a rede desligada e requer um navegador que permita URLs `file://`.
