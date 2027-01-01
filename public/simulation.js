@@ -363,7 +363,7 @@ function trade(a, b) {
   b.wealth += 0.16;
 }
 
-function diplomacy(s) {
+function diplomaticLinks(s, domesticTrade) {
   const links = new Map();
   for (let i = 0; i < s.cities.length; i++) {
     const a = s.cities[i];
@@ -371,16 +371,24 @@ function diplomacy(s) {
       const b = s.cities[j],
         d = Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
       if (a.owner === b.owner) {
-        if (d < 26) trade(a, b);
+        if (domesticTrade && d < 26) trade(a, b);
         continue;
       }
-      const k =
-        Math.min(a.owner, b.owner) * s.next + Math.max(a.owner, b.owner);
+      const k = key(a.owner, b.owner);
       if (!links.has(k) || d < links.get(k).d) links.set(k, { a, b, d });
     }
   }
-  for (const { a, b, d } of links.values()) {
+  return links;
+}
+function diplomacy(s) {
+  let links = diplomaticLinks(s, true);
+  const processed = new Set();
+  while (links.size) {
+    const [linkKey, { a, b, d }] = links.entries().next().value;
+    links.delete(linkKey);
     const k = key(a.owner, b.owner);
+    if (processed.has(k)) continue;
+    processed.add(k);
     const A = s.civs.find((p) => p.id === a.owner),
       B = s.civs.find((p) => p.id === b.owner);
     let r = s.relations[k];
@@ -420,11 +428,13 @@ function diplomacy(s) {
           city.owner = victor.id;
           city.unrest = 0.53;
           record(s, "conquer", victor.name, city.name);
+          // Rebuild remaining closest pairs from current ownership. Domestic
+          // trade and previously resolved political pairs are not repeated.
+          links = diplomaticLinks(s, false);
         }
         r.score = 0;
         change("peace");
-        // A transfer invalidates the closest pairs until the next year.
-        return;
+        continue;
       }
       continue;
     }
