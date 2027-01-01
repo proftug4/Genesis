@@ -97,6 +97,18 @@ function polity(s, origin) {
   s.civs.push(p);
   return p;
 }
+export const flowFields = ["births", "deaths", "migration", "war", "flood", "quake", "abandon", "external"];
+function flowRow(c, before = c.pop) {
+  return { id: c.id, name: c.name, before, after: before,
+    ...Object.fromEntries(flowFields.map((k) => [k, 0])) };
+}
+function startFlow(s) {
+  return new Map(s.cities.map((c) => [c.id, flowRow(c)]));
+}
+function finishFlow(s, rows) {
+  for (const c of s.cities) rows.get(c.id).after = c.pop;
+  return { year: s.year, rows: [...rows.values()] };
+}
 function settle(s, p, x, y, pop) {
   let name = pick(s, syllables) + pick(s, suffix);
   if (s.cities.some((c) => c.name === name)) name += " " + s.serial;
@@ -161,6 +173,7 @@ export function create(config, g) {
     stats: [],
     relations: {},
     effects: [],
+    demography: { annual: null, direct: null },
   };
   const targets = [
     [79, 40],
@@ -187,6 +200,8 @@ export function create(config, g) {
     } else a = site(s, g);
     if (a) settle(s, polity(s), a.x, a.y, config.pop);
   }
+  const initial = new Map(s.cities.map((c) => [c.id, { ...flowRow(c, 0), external: c.pop }]));
+  s.demography.direct = finishFlow(s, initial);
   summarize(s);
   territories(s, g);
   sample(s);
@@ -261,16 +276,24 @@ export function intervene(s, g, type, x, y) {
   if (x < 0 || y < 0 || x >= W || y >= H || g.tiles[cell(x, y)].z <= 0)
     return "land";
   const near = s.cities.filter((c) => dist(c, { x, y }) <= 15);
+  // Direct interventions are cumulative within the current year, never
+  // conflated with the preceding annual demographic calculation.
+  const rows = s.demography?.direct?.year === s.year
+    ? new Map(s.demography.direct.rows.map((r) => [r.id, r]))
+    : startFlow(s);
   if (type === "people") {
     if (s.cities.length >= 120 || s.civs.length >= 12) return "limit";
     if (near.some((c) => dist(c, { x, y }) < 5)) return "space";
-    settle(s, polity(s), x, y, s.config.pop);
+    const c = settle(s, polity(s), x, y, s.config.pop);
+    rows.set(c.id, { ...flowRow(c, 0), external: c.pop });
   } else if (type === "plague" || type === "quake") {
     if (!near.length) return "empty";
     for (const c of near) {
       if (type === "plague") c.plague = 5;
       else {
-        c.pop = Math.ceil(c.pop * 0.64);
+        const pop = Math.ceil(c.pop * 0.64);
+        rows.get(c.id).quake += c.pop - pop;
+        c.pop = pop;
         c.food = 0;
         c.unrest += 0.2;
       }
@@ -286,6 +309,8 @@ export function intervene(s, g, type, x, y) {
     });
     record(s, type, near[0]?.name || s.config.name);
   }
+  s.demography ??= { annual: null, direct: null };
+  s.demography.direct = finishFlow(s, rows);
   summarize(s);
   territories(s, g);
   sample(s);
@@ -304,7 +329,7 @@ function climate(s, c) {
     }
   return { rain, bonus };
 }
-function produce(s, g, c, p) {
+function produce(s, g, c, p, row) {
   const t = g.tiles[cell(c.x, c.y)],
     { rain, bonus } = climate(s, c);
   c.migration = 0;
@@ -328,11 +353,15 @@ function produce(s, g, c, p) {
   );
   if (t.river && rain > 1.22 && rand(s) < 0.032) {
     c.food = Math.floor(c.food * 0.28);
-    c.pop = Math.ceil(c.pop * 0.91);
+    const pop = Math.ceil(c.pop * 0.91);
+    row.flood += c.pop - pop;
+    c.pop = pop;
     record(s, "flood", c.name);
   }
   if (t.peak > 0.15 && rand(s) < 0.0012) {
-    c.pop = Math.ceil(c.pop * 0.69);
+    const pop = Math.ceil(c.pop * 0.69);
+    row.quake += c.pop - pop;
+    c.pop = pop;
     c.food = 0;
     record(s, "quake", c.name);
   }
@@ -363,7 +392,7 @@ function trade(a, b) {
   b.wealth += 0.16;
 }
 
-function diplomacy(s) {
+function diplomaticLinks(s, domesticTrade) {
   const links = new Map();
   for (let i = 0; i < s.cities.length; i++) {
     const a = s.cities[i];
@@ -371,20 +400,29 @@ function diplomacy(s) {
       const b = s.cities[j],
         d = Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
       if (a.owner === b.owner) {
-        if (d < 26) trade(a, b);
+        if (domesticTrade && d < 26) trade(a, b);
         continue;
       }
-      const k =
-        Math.min(a.owner, b.owner) * s.next + Math.max(a.owner, b.owner);
+      const k = key(a.owner, b.owner);
       if (!links.has(k) || d < links.get(k).d) links.set(k, { a, b, d });
     }
   }
-  for (const { a, b, d } of links.values()) {
+  return links;
+}
+function diplomacy(s, rows) {
+  let links = diplomaticLinks(s, true);
+  const processed = new Set();
+  while (links.size) {
+    const [linkKey, { a, b, d }] = links.entries().next().value;
+    links.delete(linkKey);
     const k = key(a.owner, b.owner);
+    if (processed.has(k)) continue;
     const A = s.civs.find((p) => p.id === a.owner),
       B = s.civs.find((p) => p.id === b.owner);
     let r = s.relations[k];
     if (!r && d > 36 + (A.tech + B.tech) * 2) continue;
+    // Ineligible contacts may become reachable after a later conquest.
+    processed.add(k);
     r ??= s.relations[k] = {
       a: A.id,
       b: B.id,
@@ -400,7 +438,9 @@ function diplomacy(s) {
     }
     if (r.status === "war") {
       for (const c of [a, b]) {
-        c.pop = Math.ceil(c.pop * 0.955);
+        const pop = Math.ceil(c.pop * 0.955);
+        rows.get(c.id).war += c.pop - pop;
+        c.pop = pop;
         c.food = Math.floor(c.food * 0.75);
         c.unrest += 0.027;
       }
@@ -420,11 +460,13 @@ function diplomacy(s) {
           city.owner = victor.id;
           city.unrest = 0.53;
           record(s, "conquer", victor.name, city.name);
+          // Rebuild remaining closest pairs from current ownership. Domestic
+          // trade and previously resolved political pairs are not repeated.
+          links = diplomaticLinks(s, false);
         }
         r.score = 0;
         change("peace");
-        // A transfer invalidates the closest pairs until the next year.
-        return;
+        continue;
       }
       continue;
     }
@@ -453,7 +495,7 @@ function diplomacy(s) {
       change("trade");
   }
 }
-function population(s, c, p) {
+function population(s, c, p, row) {
   const hunger = clamp(1 - c.food / c.pop);
   c.food = Math.max(0, c.food - c.pop);
   if (hunger > 0.24 && !c.famine) record(s, "hunger", c.name);
@@ -475,6 +517,8 @@ function population(s, c, p) {
     ),
   );
   if (c.plague) c.plague--;
+  row.births = c.births;
+  row.deaths = c.deaths;
   c.pop += c.births - c.deaths;
   if (c.pop >= 3000 && !c.urban) {
     c.urban = true;
@@ -489,7 +533,7 @@ function population(s, c, p) {
       0.002,
   );
 }
-function develop(s, g, p) {
+function develop(s, g, p, rows) {
   const towns = s.cities.filter((c) => c.owner === p.id);
   if (!towns.length) return;
   p.knowledge +=
@@ -551,6 +595,8 @@ function develop(s, g, p) {
         dest.pop += n;
         c.migration -= n;
         dest.migration += n;
+        rows.get(c.id).migration -= n;
+        rows.get(dest.id).migration += n;
       }
     }
     if (
@@ -566,7 +612,10 @@ function develop(s, g, p) {
         c.migration -= 1150;
         c.food -= 1150;
         c.goods -= 700;
-        settle(s, p, pos.x, pos.y, 1150);
+        const child = settle(s, p, pos.x, pos.y, 1150);
+        child.migration = 1150;
+        rows.get(c.id).migration -= 1150;
+        rows.set(child.id, { ...flowRow(child, 0), migration: 1150 });
         break;
       }
     }
@@ -575,6 +624,9 @@ function develop(s, g, p) {
 export function advance(s, g, n = 1) {
   for (let i = 0; i < n; i++) {
     s.year++;
+    const rows = startFlow(s);
+    s.demography ??= { annual: null, direct: null };
+    s.demography.direct = null;
     s.effects = s.effects.filter((e) => e.until > s.year);
     for (const c of s.cities)
       produce(
@@ -582,20 +634,25 @@ export function advance(s, g, n = 1) {
         g,
         c,
         s.civs.find((p) => p.id === c.owner),
+        rows.get(c.id),
       );
-    diplomacy(s);
+    diplomacy(s, rows);
     for (const c of s.cities)
       population(
         s,
         c,
         s.civs.find((p) => p.id === c.owner),
+        rows.get(c.id),
       );
-    for (const p of [...s.civs]) develop(s, g, p);
+    for (const p of [...s.civs]) develop(s, g, p, rows);
     s.cities = s.cities.filter((c) => {
       if (c.pop >= 100) return true;
+      rows.get(c.id).abandon += c.pop;
+      rows.get(c.id).after = 0;
       record(s, "abandon", c.name);
       return false;
     });
+    s.demography.annual = finishFlow(s, rows);
     summarize(s);
     if (s.year % 5 === 0) {
       territories(s, g);

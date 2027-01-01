@@ -1,4 +1,4 @@
-const cache = "genesis-v1";
+const cache = "genesis-v2";
 const files = [
   "./",
   "index.html",

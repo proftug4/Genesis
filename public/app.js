@@ -1,5 +1,5 @@
 import { Atlas, crest, icon as I, palettes } from "./map.js";
-import { demo, level } from "./simulation.js";
+import { demo, level, flowFields } from "./simulation.js";
 import { cell, geography, W } from "./geography.js";
 import { paint } from "./terrain.js";
 import { dict, term, event } from "./text.js";
@@ -62,8 +62,9 @@ function notify(key) {
   $("#toast").classList.add("visible");
   toastTimer = setTimeout(() => $("#toast").classList.remove("visible"), 2700);
 }
+let protectedSession = false;
 function persist() {
-  if (s && !write("session", JSON.stringify(s))) notify("storage");
+  if (!protectedSession && s && !write("session", JSON.stringify(s))) notify("storage");
 }
 function launch(config, state, years = 0) {
   clearTimeout(timer);
@@ -104,6 +105,7 @@ function launch(config, state, years = 0) {
       atlas.homeView = true;
       $("#loading").hidden = true;
       header();
+      if (protectedSession) open("worlds");
     }
     atlas.update(s, data.owner, g);
     hud(!first);
@@ -372,13 +374,29 @@ function detail(p) {
     towns.map(townRow).join("")
   );
 }
+function balance(flow, id) {
+  if (!flow) return "";
+  const rows = id == null ? flow.rows : flow.rows.filter((r) => r.id === id);
+  if (!rows.length && id != null) return "";
+  return ["before", ...flowFields, "after"].map((k) =>
+    line(k === "war" ? "warLoss" : k === "flood" ? "floodLoss" : k === "quake" ? "quakeLoss" : k === "abandon" ? "abandonLoss" : k,
+      number(rows.reduce((n,r) => n + r[k], 0)))).join("");
+}
+function demographic(id) {
+  const annual = s.demography?.annual?.year === s.year ? s.demography.annual : null,
+    direct = s.demography?.direct?.year === s.year ? s.demography.direct : null;
+  return "<h3>" + T("annualBalance") + "</h3>" +
+    (annual ? balance(annual,id) || "<p>" + T("notApplicable") + "</p>" : "<p>" + T("unknownBalance") + "</p>") +
+    (direct ? "<h3>" + T("directBalance") + "</h3>" + (balance(direct,id) || "<p>" + T("notApplicable") + "</p>") : "");
+}
 function city(c) {
   return (
     civRow(s.civs.find((p) => p.id === c.owner)) +
     line(c.urban ? "city" : "village", year(c.born)) +
-    ["pop", "births", "deaths", "migration", "food", "output", "goods"]
+    ["pop", "food", "output", "goods"]
       .map((k) => line(k, number(c[k])))
       .join("") +
+    demographic(c.id) +
     line("unrest", number(c.unrest * 100) + "%") +
     info(cell(c.x, c.y)) +
     B("locate-" + c.id, I("focus") + T("locate"), "outline wide")
@@ -437,8 +455,10 @@ function open(k, id) {
         ) +
         B("charts", T("charts") + I("arrow-right"), "list");
       break;
-    case "worlds":
+    case "worlds": {
+      const archive = slots();
       body =
+        (protectedSession ? "<p role=\"alert\">" + T("protectedSession") + "</p>" + B("recover", T("recoverSession"), "wide outline") : "") +
         "<h3>" +
         E(s.config.name) +
         " · " +
@@ -455,7 +475,7 @@ function open(k, id) {
         (previous
           ? B("last", I("history") + T("last") + I("chevron-right"), "list")
           : "") +
-        (slots()
+        (archive === null ? "<p role=\"alert\">" + T("invalidArchive") + "</p>" : archive
           .map((e) =>
             B(
               "load-" + e.id,
@@ -467,8 +487,9 @@ function open(k, id) {
         "<p>" +
         T("notes") +
         "</p>" +
-        B("save", I("save") + T("save"), "primary wide");
+        (archive === null ? "" : B("save", I("save") + T("save"), "primary wide"));
       break;
+    }
     case "new":
       body = newForm();
       break;
@@ -533,7 +554,7 @@ function open(k, id) {
       body =
         chart("pop", "#64d7bd") +
         chart("output", "#e7bf79") +
-        chart("area", "#85b7f0");
+        chart("area", "#85b7f0") + demographic();
       break;
   }
   document.body.append($("#toast"));
@@ -570,14 +591,17 @@ dialog.onsubmit = (e) => {
   for (const k of ["pop", "count", "water", "heat"]) q[k] = Number(q[k]);
   q.seed = q.seed.trim() || "Genesis";
   q.name = q.name.trim() || "Genesis";
+  protectedSession = false;
   launch(q);
 };
 function load(json) {
   try {
     const data = decode(json);
+    protectedSession = false;
     launch(data.config, data);
-  } catch {
-    notify("invalid");
+  } catch (e) {
+    const reason = { schema: "invalidSchema", reference: "invalidReference", aggregate: "invalidAggregate", chronology: "invalidChronology", ledger: "invalidLedger" }[e.code];
+    notify(reason || "invalid");
   }
 }
 $("#file").onchange = async (e) => {
@@ -656,9 +680,11 @@ document.addEventListener("click", (e) => {
       open("settings");
       break;
     case "demo":
+      protectedSession = false;
       launch(demo, null, 232);
       return;
     case "repeat":
+      protectedSession = false;
       launch(s.config);
       return;
     case "warsView":
@@ -683,12 +709,13 @@ document.addEventListener("click", (e) => {
     case "load":
       load(read("save" + id));
       return;
+    case "recover":
     case "export": {
       const link = document.createElement("a");
       link.href = URL.createObjectURL(
-        new Blob([JSON.stringify(s)], { type: "application/json" }),
+        new Blob([k === "recover" ? stored : JSON.stringify(s)], { type: "application/json" }),
       );
-      link.download = "Genesis-" + s.year + ".json";
+      link.download = k === "recover" ? "Genesis-session-recovery.json" : "Genesis-" + s.year + ".json";
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 5000);
       break;
@@ -718,9 +745,12 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "+" || e.key === "-") atlas.zoom(e.key === "+" ? 1.25 : 0.8);
 });
 let restored;
+const stored = read("session");
 try {
-  restored = decode(read("session"));
-} catch {}
+  restored = stored ? decode(stored) : null;
+} catch {
+  protectedSession = true;
+}
 if (restored) launch(restored.config, restored);
 else launch(demo, null, 232);
 if ("serviceWorker" in navigator)
